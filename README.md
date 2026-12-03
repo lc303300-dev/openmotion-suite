@@ -72,7 +72,7 @@ node ../bootstrap.mjs --rebind --harness "<DeepSeek Harness 安装目录>" --wit
 | `openmotion-to-ae` + `hf2ae` | `OpenMotionWork/skills/openmotion-to-ae/` + `tasks/_reference/hf2ae/` | HTML/GSAP 工程转可编辑 `.aep`（原生扫光、Trim+Dash、模块拆组、AE 25 适配） |
 | `ai-vector-extract` | `OpenMotionWork/skills/ai-vector-extract/` | 通过 Illustrator 提取 `.ai` 可变字体真实实例与坐标 |
 | `ai-extract` 全链路 | `OpenMotionWork/tasks/_reference/tools/ai-extract/` | `.ai` → 整行可编辑 HTML → 分层图形 → 动效 → 校验 → 打包 → MP4 验收 |
-| `dsh-worker` | `OpenMotionWork/tasks/_reference/dsh-worker/` | `dispatch.mjs` + `guard.mjs` + `om_batch.py` + A/B/C 三类标准工单 |
+| `dsh-worker` | `OpenMotionWork/tasks/_reference/dsh-worker/` | 默认 L1+DSH 派单底座（`dispatch.mjs` / `guard.mjs` / `om_batch.py` / A·B·C 工单；支持全程 L1 直调 `om_batch.py`，不强制启用 `om-worker`） |
 | `pdf-poster` | `OpenMotionWork/tasks/_reference/pdf-poster/` | 静态 PDF 海报 1:1 转动态 + 30 条踩坑记录 |
 
 ---
