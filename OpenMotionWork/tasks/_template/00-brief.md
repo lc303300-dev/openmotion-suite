@@ -16,6 +16,7 @@
 
 ## 待确认 / 已确认口径
 
+- [x] 默认视频规格（`AGENTS.md` §0.1）：最长边 `1920px`（按画幅匹配）· 默认 `30fps`（`data-fps="30"`）· 出片高码率（`--video-bitrate 25M --max-bitrate 32M --buffer-size 64M --keyframe-interval 2`），除非用户另有指定。
 - [ ] 待确认：
 - [x] 已确认：
 

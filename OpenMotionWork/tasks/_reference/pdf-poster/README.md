@@ -50,8 +50,7 @@ openmotion_import_assets(projectId, requestId, items=[{itemId, sourcePath}])   #
 写一个 `gen_scene.py`，读 `matrix.json` + `trace.json`，生成 `index.html` 与
 `compositions/scene-*.html`。要点：
 
-- 画布 1080×1920（或按需求），内层 `#stage` 用设计稿原始尺寸（720×1280）+
-  `transform: scale(1.5)`，这样所有坐标可以直接写 PDF 的 pt 值。
+- 画布默认按 `AGENTS.md` §0.1 采用**原生 2K · 60fps**（9:16 用 `1440×2560`、3:4 用 `1440×1920`、16:9 用 `2560×1440`，`data-fps="60"`），内层 `#stage` 用设计稿原始尺寸 + `transform: scale(目标宽 / 设计稿宽)`，这样所有坐标可以直接写 PDF 的 pt 值且保持 2K 锐度。
 - 每个图层分两层：外层 `.fall`（GSAP 动 y/rotation/scale/opacity）、
   内层 `.sheet`（写死 `matrix(...)` 复刻版面）。
 - 相纸这类"框 + 照片"结构：照片矩阵要左乘框矩阵的逆，再减去内窗原点。
@@ -93,14 +92,15 @@ openmotion_open_preview({projectId, action:"open"})   # 跑 lint，返回 previe
 
 ### 7. 出片（仅在用户明确要求时）
 
-只有用户说「给我视频 / 出片 / 要文件 / 发给甲方 / 上平台」才走这步：
+只有用户说「给我视频 / 出片 / 要文件 / 发给甲方 / 上平台」才走这步，默认按 `AGENTS.md` §0.1 的 **最长边 1920 · 30fps · 高码率** 规格渲染直出至 `04-deliver\`（保持 `--workers auto` 并注入 `hyperframes-capture-fix.mjs` 走官方推荐的 `drawElement` 自动路由）：
 
-```text
-openmotion_export_request     # audio="silent" 或 "required"
+```powershell
+$env:NODE_OPTIONS="--import=file:///<appRoot>/shared/hyperframes-capture-fix.mjs"
+$env:NODE_DISABLE_COMPILE_CACHE="1"
+node <hyperframesCli> render "data\projects\<projectId>" -o "tasks\<taskId>\04-deliver\<片名>.mp4" -f 30 --video-bitrate 25M --max-bitrate 32M --buffer-size 64M --keyframe-interval 2
 ```
 
-等 `data\exports\<jobId>\*.mp4` 落盘 → `ffprobe` 看规格 → 抽帧 →
-`verify_frames.py` 比对 → 交付（工程 + MP4 + 限制说明）。
+等 MP4 落盘 → `ffprobe` 看规格（分辨率 / 30fps / 码率 / 音轨）→ 全帧解码 + 相邻帧防抖检测 → 抽帧与 `verify_frames.py` 比对 → 交付（工程 + MP4 + 限制说明）。
 技术校验通过只代表文件没问题，不代表画面被接受——这两件事分开说。
 
 ---

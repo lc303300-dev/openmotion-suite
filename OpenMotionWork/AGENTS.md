@@ -1,14 +1,18 @@
 # OpenMotionWork · 视频工作区专用指令
 
-本目录 `F:\LiuCan\AI\DSH\openmotion-suite\OpenMotionWork` 是 **OpenMotion 0.2.1 单机版**的视频制作工作区。
+本目录（当前工作区根）是 **OpenMotion 0.2.1 单机版**的视频制作工作区。
 在此目录新开的对话，直接按本文件执行：**不要重新调研安装方式、不要重装、不要装 Docker**。
+
+> **路径口径**：本文所有路径都相对于本工作区根目录，不写死任何机器盘符。
+> 每台机器的绝对路径由 `bootstrap.mjs` 写入 `.openmotion-home/install.json` 与 `dsh-harness.json`；
+> 要核对实际位置，读这两个文件，或在 DSH 里调 `openmotion_get_project` 看返回的 `dataDirectory`。
 
 配套目录：
 
 | 目录 | 作用 |
 | --- | --- |
-| `F:\LiuCan\AI\DSH\openmotion-suite\OpenMotionWork` | **本工作区**：OpenMotion 运行时 + 工程数据 + 本指令 |
-| `F:\LiuCan\AI\DSH\openmotion-suite\OpenMotion` | **只读**：OpenMotion 上游源码副本，`git` 对齐 `origin/main`。仅供查实现，不参与运行 |
+| `OpenMotionWork/`（本工作区根） | **本工作区**：OpenMotion 运行时 + 工程数据 + 本指令 |
+| `../OpenMotion/`（与本工作区同级） | **只读**：OpenMotion 上游源码副本（git submodule）。仅供查实现，不参与运行 |
 
 ---
 
@@ -25,10 +29,24 @@
 | 原生组件 | browser / media(FFmpeg) / vision(OpenCV) |
 | 宿主 profile | DSH `desktop` |
 | 宿主 CLI 启动器 | `dsh-cli-launcher.mjs`（重装/升级必需，**勿删**） |
+| **海外网络代理（全局）** | **`http://127.0.0.1:7897`**（所有海外 API 请求、对象存储资源下载、外部网页/素材拉取一律走 `127.0.0.1:7897` 代理） |
 
-自检一条就够：`openmotion_get_project` 返回的 `dataDirectory` 必须等于
-`F:\LiuCan\AI\DSH\openmotion-suite\OpenMotionWork\data`。
+自检一条就够：`openmotion_get_project` 返回的 `dataDirectory` 必须等于本工作区下的 `data\` 目录
+（绝对路径以 `bootstrap.mjs` 写入的 `.openmotion-home/install.json` 为准）。
 不等于就说明 MCP 连到了别的安装，**停下来报告，不要写工程**。
+
+### 0.1 默认视频制作与出片规格（硬默认值，除非用户明确改口）
+
+**从创建工程阶段起直接按本规格建模**：
+
+| 项 | 默认值 | 说明 |
+| --- | --- | --- |
+| **分辨率（最长边 1920）** | 最长边 `1920px`（按画幅匹配） | 16:9 横屏 `1920×1080` · 9:16 竖屏 `1080×1920` · 2:1 横屏 `1920×960` · 3:4 竖屏 `1440×1920` · 4:3 横屏 `1920×1440` · 1:1 方形 `1920×1920`（宽高均为偶数、优先 16/8 整除；内层 `.stage` 用设计稿原始 pt 尺寸 + `transform: scale(目标宽 / 设计稿宽)`，按目标画布全矢量渲染；仅当用户明确要求 2K/4K 时再放大画布） |
+| **帧率（默认 30fps）** | `data-fps="30"` | 创建 `index.html` 根容器时直接写死 `data-fps="30"`，所有 GSAP 动效原生 30fps 逐帧渲染；仅当用户明确要求高刷时使用 `data-fps="60"` |
+| **出片高码率与极速通道（明确要片时）** | `-f 30 --video-bitrate 25M --max-bitrate 32M --buffer-size 64M --keyframe-interval 2`（必带 `hyperframes-capture-fix.mjs`） | OpenMotion 默认 `openmotion_export_request` 走 CRF 16，平面动效会被压至 ~2–3 Mbps；明确出片时改用本地 `hyperframesCli render` 直出至 `tasks\<taskId>\04-deliver\`，务必注入 `NODE_OPTIONS="--import=file:///<appRoot>/shared/hyperframes-capture-fix.mjs"` 与 `NODE_DISABLE_COMPILE_CACHE=1`，且**不要手写 `--workers <N>`**（保持默认 `auto`，否则引擎 `shouldPreferParallelDrawElement` 会关闭并行 `drawElementImage` 退回 `screenshot`；引擎自带自检不兼容会自动回退；若用户要求 60fps 则改 `-f 60`） |
+| **对齐与防抖基线** | 目标画布缩放下抽帧实测 | 存在文字/几何拼接时必须在目标缩放比例下测渲染像素对齐；出片后抽相邻帧（默认 30fps）静止窗核验 `maxDiff ≤ 30, px>8 ≤ 5` |
+
+> 注：本规格固化的是**建工程画布/帧率**与**出片码率**，仍严格遵守 §8「**默认不出片，先给 Studio 预览链接**」；仅在用户明确要求出片时执行高码率渲染。
 
 ---
 
@@ -229,7 +247,7 @@ PDF 里有精确的变换矩阵、逐字坐标和内嵌字体，搬过来误差�
 
 - **视频工程只在 `data\`**，由 MCP 管理，不要手改。
 - `.openmotion-home\` 是托管运行时，**不要手改**（除第 6 节已知修复）。
-- `F:\LiuCan\AI\DSH\openmotion-suite\OpenMotion` 是**只读源码副本**：不要在里面装东西、不要 `git clean`、不要当工作目录。
+- `../OpenMotion/`（与本工作区同级的 submodule）是**只读源码副本**：不要在里面装东西、不要 `git clean`、不要当工作目录。
 - 临时文件（抽帧、对比图）放 `data\_scratch\<taskId>\`，任务一结束即可删；任务产物不放这里（见 §9）。
 - `dsh-cli-launcher.mjs` 不要删，重装需要它。
 
@@ -240,8 +258,9 @@ PDF 里有精确的变换矩阵、逐字坐标和内嵌字体，搬过来误差�
 - 语言：**简体中文**（代码、路径、字段名保持原样）。
 - **默认不出片。** 改完源码就把工程在 Studio 里打开，给一条**可点击的预览链接**，让用户在 web 端自己看、自己拖时间轴。
   用户能预览就别渲染 —— 一次渲染要等几十秒，而预览是即时的。
-- **只有这些情况才 `openmotion_export_request`**：用户明确说「给我视频 / 出片 / 要文件 / 发给甲方 / 上平台」，或点名了 MP4 的规格、码率、平台适配。
+- **只有这些情况才出片渲染**：用户明确说「给我视频 / 出片 / 要文件 / 发给甲方 / 上平台」，或点名了 MP4 的规格、码率、平台适配。
   拿不准就先给预览链接，顺口问一句要不要出片；**不要在用户没要求时提前提交导出**。
+  - 默认出片按 **§0.1 最长边 1920 · 30fps · 高码率（`--video-bitrate 25M --max-bitrate 32M --buffer-size 64M --keyframe-interval 2`）** 通过本地 `hyperframesCli render` 直出至 `tasks\<taskId>\04-deliver\`，并完成 `ffprobe` + 全帧解码 + 相邻帧防抖校验（若用户明确只要 Studio 默认导出或指定其他分辨率/码率/帧率，再按其要求调整）。
 - 出片时的交付物：**可编辑工程**（`data\` 内）+ **已校验 MP4** + **一句话说明改了什么、假设了什么、剩余限制**。
 - 技术导出成功与视觉验收**分开陈述**。
 - 缺口要明说，不要美化。
@@ -292,11 +311,16 @@ PDF 里有精确的变换矩阵、逐字坐标和内嵌字体，搬过来误差�
 ```
 OpenMotionWork\
 ├── AGENTS.md              # 本文件：运行时与任务纪律
-├── TASKS.md               # 任务总账：一行一个任务
+├── TASKS.md               # 任务总账：一行一个任务（新机由 TASKS.template.md 初始化）
+├── TASKS.template.md      # 空白任务总账模板（供新机器初始化）
 ├── dsh-cli-launcher.mjs   # 勿删
+├── skills\                # 配套技能集（openmotion-to-ae / ai-vector-extract，bootstrap 自动同步到 ~/.dsh/skills/）
 ├── tasks\
 │   ├── _template\          # 任务模板（复制用，不在此工作）
 │   ├── _reference\         # 跨任务复用的脚本与踩坑文档（只读，别在这儿干活）
+│   │   ├── dsh-worker\     # 外部大脑 → DSH om-worker 派活（dispatch/om_batch/guard/templates，见 §10）
+│   │   ├── hf2ae\          # Agent 主导 After Effects 转换管线（见 hf2ae\PIPELINE.md）
+│   │   ├── tools\          # 独立小工具：ai-extract\（.ai 提取）、layer_decomp.py（AI 合层拆解）、psd_layers.py、collage_border.py、pack_zip.py
 │   │   └── pdf-poster\     # PDF 画板 → 动效 的固定流水线 + PITFALLS.md
 │   ├── _archive\<YYYY-MM>\ # 归档任务
 │   └── <taskId>\
@@ -373,5 +397,43 @@ OpenMotionWork\
 
 ### 9.12 根目录红线
 
-根下**只允许**出现：`AGENTS.md`、`TASKS.md`、`dsh-cli-launcher.mjs`、`tasks\`、`data\`、`.openmotion-home\`。
+根下**只允许**出现：`AGENTS.md`、`TASKS.md`、`TASKS.template.md`、`dsh-cli-launcher.mjs`、`dsh-harness.json`（自动生成）、`skills\`、`tasks\`、`data\`、`.openmotion-home\`。
 临时文件、脚本、参考图、导出物、交接文档，一律进任务目录。发现根目录有散落文件，**先归位再干活**。
+
+---
+
+---
+
+## 10. 极简协作核心：聪明 AI（L1）+ 快速 AI（DSH / L2）
+
+**默认原生**：日常 OpenMotion 任务按官方插件与 Skill 原生方式跑——不强拆流程、不强制写九节规格、不跑 A1–A9 像素断言。
+
+**L1 + DSH 分工与最优路由（实测稳态：DSH 单轮 6–11 步 / ~55–70s）**
+
+- **L1（主对话）**：创意定调、高难度视觉/WebGL/精密空间对位、**亲自看动态预览 / MP4 做视觉终审**；以下两类直接 L1 执行、**不派 DSH**（省掉 ~50k 进程底噪）：
+  1. 1–2 步局部微调或仅重渲 MP4（直接调 `om_batch.py render-verify` + MCP）；
+  2. 强视觉审美、复杂着色器或精密曲线对位。
+- **L2（`om-worker` / DSH）**：按三类标准模板经 `dispatch.mjs` 派发，本地命令统一收口进 `dsh-worker\om_batch.py`（严禁拆碎 `pwsh` 探测，单轮控制 **6–12 步**）：
+  - **A 类（`templates\TASK-AI-PIPELINE.md`）**：`.ai` 设计稿走 `om_batch.py ai-pipeline` 一键提取、分层、动效、合装、打包（DSH 侧 5–7 步，隔离长链路日志）；
+  - **B 类（`templates\TASK-CODE-BUILD.md`）**：L1 锁定规格与节拍后，整套 HTML/CSS/GSAP 源码编写与导入预览（发挥 `250+ tok/s` 吞吐，含 `hyperframes.json` + `index.motion.json`）；
+  - **C 类（`templates\TASK-PATCH.md`）**：L1/质检已定好精确修改清单的多处修改、复验打包与回收旧工程（6–8 步）。
+  - 注：多页工程 `hyperframes check --at-transitions --contrast` 耗时较重（8 页 ~74s），局部改动应一次改全后再进 `verify-pack`，避免每改一处跑一次全量对比度检查。
+
+**三条护栏**
+
+1. 派给 DSH 必经 `dispatch.mjs`（自动跑 `guard.mjs` 两级快照门禁，越界即 `STATUS: VIOLATION`）。
+2. DSH 同一报错最多自修 **2 次**；修不好立刻 `STATUS: BLOCKED` 交回 L1，严禁盲试死循环。
+3. 视觉好坏由 L1 + 人眼看动态成片判断；DSH 只用原生 `hyperframes check` 兜底（动效任务须 `motion.enabled=true` 且 `0 error`）。
+
+**四条实测避坑备忘录**
+
+1. **可变字体**：严禁 `instantiateVariableFont`；保留轴单次子集化即可（字重按 `fvar` 范围钳位）。
+2. **托管工程**：首版走 `pack_zip.py → openmotion_project_archive(import)`（会建新 `projectId`）；同工程改字须本地全改完后**单次原子** `openmotion_edit_project`（禁拆批反复调）；导出参数用 `versionId`。
+3. **多场景脚本**：HyperFrames 场景脚本严禁 `document.currentScript.parentElement`，一律 `document.querySelector`（引擎把 `<script>` 重挂到 BODY，前者会拿到 `document.body`，导致所有场景抢同一批节点）。
+4. **仅 `.ai` 源文件**：按需调用 `tasks\_reference\tools\ai-extract\extract_ai.py`；遇不可抹的艺术字，回报 L1 决定是否保留底图跳过 DOM。
+
+**派活命令**
+
+```powershell
+node tasks\_reference\dsh-worker\dispatch.mjs --task <taskId> --order tasks\<taskId>\03-work\TASK.md
+```

@@ -1,65 +1,83 @@
 # OpenMotion Suite
 
-OpenMotion 视频制作环境的**部署包**。一个根目录，下面两个各自独立演进的子目录：
+OpenMotion 视频制作环境的**完整可部署插件包**（引擎依赖 + 工作区规范 + 配套技能 + 自动化工具链），换电脑克隆后可直接部署使用：
 
-```
+```text
 openmotion-suite/
-├── OpenMotion/        # 渲染引擎 + Studio（git submodule，跟随上游）
-└── OpenMotionWork/    # 工作区：任务台账、脚本、口径与踩坑
+├── OpenMotion/              # 渲染引擎 + Studio（git submodule，只读参考）
+├── bootstrap.mjs            # 一键初始化 / 搬迁重绑定脚本
+├── README.md
+└── OpenMotionWork/          # 工作区本体：规则、经验、模板、技能与工具链
+    ├── AGENTS.md            # 工作区全套纪律、默认规格、避坑库与 L1+DSH 路由
+    ├── TASKS.template.md    # 空白任务总账模板（首次部署自动初始化为 TASKS.md）
+    ├── dsh-cli-launcher.mjs # 宿主 CLI 启动器（从 dsh-harness.json 动态读取路径）
+    ├── skills/              # 配套技能集（openmotion-to-ae / ai-vector-extract）
+    └── tasks/
+        ├── _template/       # 新建任务目录骨架
+        └── _reference/      # 核心工具链与沉淀经验
+            ├── dsh-worker/  # L1→DSH 派单器（dispatch / guard / om_batch / 三类工单模板）
+            ├── hf2ae/       # HyperFrames → After Effects 转换管线（含 audit / AE 25 适配）
+            ├── tools/       # ai-extract（.ai 提取）、layer_decomp、psd_layers、collage_border、pack_zip
+            └── pdf-poster/  # PDF 画板 → 动效流水线 + PITFALLS.md
 ```
 
-## 为什么分两层
+---
 
-| | `OpenMotion/` | `OpenMotionWork/` |
-|---|---|---|
-| 是什么 | 视频合成引擎与 Studio 编辑器 | 你的项目现场 |
-| 谁维护 | 上游 [`nexu-io/openmotion`](https://github.com/nexu-io/openmotion) | 你自己 |
-| 怎么更新 | `git submodule update --remote OpenMotion` | `git pull` |
-| 更新时会不会动到你的东西 | 整目录替换 | 完全不受影响 |
+## 一、新电脑首次部署（部署即用）
 
-引擎当依赖、工作区当数据。**升级引擎永远不碰你的任务、脚本、口径文档。**
+### 前置依赖
+- **Node.js ≥ 22.18**、`git`、`DeepSeek Harness`（DSH）
+- **Python 3.10+** 及常用视觉/字体库（用于 `.ai`/PDF 提取与成片验收）：
+  ```bash
+  pip install pymupdf pillow numpy opencv-python fonttools brotli
+  ```
+- 若使用 After Effects 导出（`openmotion-to-ae` / `hf2ae`）：安装 **Adobe After Effects 2025**，开启 *首选项 → 脚本和表达式 → 允许脚本写入文件和访问网络*。
+- 若使用 `.ai` 实例精确提取（`ai-vector-extract`）：需安装 **Adobe Illustrator**。
 
-## 首次部署
-
+### 一键初始化
 ```bash
 git clone --recurse-submodules <本仓库地址> openmotion-suite
-cd openmotion-suite/OpenMotion
-npm install          # 然后按 OpenMotion/docs/install.md 完成首次 setup
+cd openmotion-suite/OpenMotionWork
+node ../bootstrap.mjs --harness "<DeepSeek Harness 安装目录>" --with-worker
 ```
 
-`OpenMotionUser` 侧只需要改一处：**`OpenMotionWork/AGENTS.md` 里的绝对路径**
-（原文写的是作者本机的 `F:\LiuCan\AI\DSH\OpenMotionWork` 与 `.../OpenMotion`），换成你本机的部署路径即可。
+`bootstrap.mjs` 会自动完成：
+1. 从上游 `v0.2.1` tag 构建并安装 OpenMotion 单机运行时到 `OpenMotionWork/.openmotion-home/` 与 `OpenMotionWork/data/`；
+2. 写入 `OpenMotionWork/dsh-harness.json`（定位本机 Harness，不写死任何机器盘符）；
+3. 初始化空白 `TASKS.md`（若不存在）；
+4. 将 `OpenMotionWork/skills/*`（`openmotion-to-ae`、`ai-vector-extract`，含最新版 `hf2ae`）同步到 `~/.dsh/skills/`；
+5. 自动安装 `tasks/_reference/tools/ai-extract/vendor/` 的 npm 依赖（`ai-file` / `illustrator-pgf`）；
+6. （加 `--with-worker` 时）初始化 `~/.dsh/profiles/om-worker/`（不含任何 API Key；使用 DSH 派单前将 DeepSeek Key 写入 `~/.dsh/profiles/om-worker/deepseek.key.txt`）。
 
-首次运行会自动生成两个目录，**都不入库**：
+> 完成后重启 DSH，在新会话调用一次 `openmotion_get_project`，确认返回的 `dataDirectory` 等于本机 `OpenMotionWork/data`。
 
-- `OpenMotionWork/.openmotion-home/` —— 托管运行时（约 1.4 GB）
-- `OpenMotionWork/data/` —— 工程、素材、导出（体积随项目增长）
+---
 
-## 更新引擎（不动工作区）
+## 二、搬迁 / 复制已有 `.openmotion-home` 到新路径
+
+如果直接把旧电脑的 `.openmotion-home/` 与 `data/` 拷到新位置，秒级重绑定即可（无需重新联网构建）：
 
 ```bash
-git submodule update --remote OpenMotion
+cd openmotion-suite/OpenMotionWork
+node ../bootstrap.mjs --rebind --harness "<DeepSeek Harness 安装目录>" --with-worker --dry-run
+node ../bootstrap.mjs --rebind --harness "<DeepSeek Harness 安装目录>" --with-worker
 ```
 
-submodule 记录的是上游某个 commit，所以每次更新都能回退：`git checkout <old-commit> -- OpenMotion`。
+---
 
-## `OpenMotionWork` 里有什么
+## 三、配套技能与工具清单
 
-| 路径 | 内容 |
-|---|---|
-| `AGENTS.md` | 工作区纪律：三区划分、任务目录规范、交付规范、已知坑（含文字层抖动、PDF 画板流水线） |
-| `TASKS.md` | 任务总账，一行一个任务 |
-| `tasks/_template/` | 新建任务时复制的模板 |
-| `tasks/_reference/pdf-poster/` | PDF 画板 → 动效 的固定流水线：`pdf2assets.py`（一次提取底色/矩阵/字体/字形/逐字坐标）、`pack_zip.py`、`verify_frames.py`，以及 `PITFALLS.md`（30 条实测踩坑） |
-| `tasks/<taskId>/` | 每个任务的 `00-brief.md`、`task.json`、以及 `03-work/` 下的脚本 |
+| 组件 | 位置 | 作用 |
+|---|---|---|
+| `openmotion-to-ae` + `hf2ae` | `OpenMotionWork/skills/openmotion-to-ae/` + `tasks/_reference/hf2ae/` | HTML/GSAP 工程转可编辑 `.aep`（原生扫光、Trim+Dash、模块拆组、AE 25 适配） |
+| `ai-vector-extract` | `OpenMotionWork/skills/ai-vector-extract/` | 通过 Illustrator 提取 `.ai` 可变字体真实实例与坐标 |
+| `ai-extract` 全链路 | `OpenMotionWork/tasks/_reference/tools/ai-extract/` | `.ai` → 整行可编辑 HTML → 分层图形 → 动效 → 校验 → 打包 → MP4 验收 |
+| `dsh-worker` | `OpenMotionWork/tasks/_reference/dsh-worker/` | `dispatch.mjs` + `guard.mjs` + `om_batch.py` + A/B/C 三类标准工单 |
+| `pdf-poster` | `OpenMotionWork/tasks/_reference/pdf-poster/` | 静态 PDF 海报 1:1 转动态 + 30 条踩坑记录 |
 
-**不入库的东西**：客户素材、成片、工程数据、运行时。仓库只保留可复用资产 —— 换台机器 clone 下来就能接着干，但具体项目要自己带素材。
+---
 
-## 配套技能（不在本仓库）
+## 四、Git 入库边界（保持仓库永远干净）
 
-`openmotion-to-ae`：把 OpenMotion 工程转成可编辑的 After Effects 工程（保留图层、Null 父级、遮罩和贝塞尔关键帧）。装在 DSH 的技能目录 `~/.dsh/skills/`，因为它依赖 AE 2025 且与宿主集成。
-
-## 约定
-
-- 引擎问题去上游仓库提，不要在本仓库改 `OpenMotion/`
-- 工作区自己的经验写进 `AGENTS.md` 和 `tasks/_reference/`，下一台机器 clone 下来就带着走
+- **入库**：引擎 submodule、部署脚手架（`bootstrap.mjs`、`dsh-cli-launcher.mjs`）、`AGENTS.md`、`TASKS.template.md`、`skills/`、`tasks/_template/`、`tasks/_reference/`。
+- **永不入库**（已在 `.gitignore` 屏蔽）：`.openmotion-home/`、`data/`、`dsh-harness.json`、`TASKS.md`、各机本地任务目录 `tasks/202*/`、客户素材与成片（`.mp4/.mov/.ai/.psd/.ttf`）、`node_modules/`、`__pycache__/`、临时目录与 API Key。

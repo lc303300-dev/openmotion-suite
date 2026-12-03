@@ -1,0 +1,77 @@
+# om-worker profile patch layer (无敏感 Key，由 dispatch.mjs 运行时注入环境变量)
+# 基线：@deepseek-ai/dsh-base + @deepseek-ai/dsh-headless + dsh-plugin-openmotion-local
+
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      deepseek:
+        displayName: DeepSeek
+        apiKeyEnv: DEEPSEEK_API_KEY
+        api: openai-completions
+        baseURL: https://api.deepseek.com/v1
+        models:
+          - id: deepseek-flash
+            name: DeepSeek Flash
+            contextWindow: 1000000
+            maxTokens: 65536
+            input:
+              - text
+              - image
+          - id: deepseek-v4-pro
+            name: DeepSeek V4 Pro
+            contextWindow: 1000000
+            maxTokens: 65536
+            input:
+              - text
+          - id: deepseek-chat
+            name: DeepSeek Chat
+            contextWindow: 128000
+            maxTokens: 8192
+            input:
+              - text
+          - id: deepseek-reasoner
+            name: DeepSeek Reasoner
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+      volcengine:
+        displayName: Volcengine
+        apiKeyEnv: VOLCANO_ENGINE_API_KEY
+        api: openai-completions
+        baseURL: https://ark.cn-beijing.volces.com/api/v3
+        models:
+          - id: doubao-seed-2-0-mini-260428
+            name: Doubao Seed 2.0 Mini
+            contextWindow: 256000
+            maxTokens: 8192
+            input:
+              - text
+              - image
+      comfly:
+        displayName: Comfly
+        apiKeyEnv: COMFLY_API_KEY
+        api: openai-completions
+        baseURL: https://ai.comfly.org/v1
+        models:
+          - id: gemini-4-argon
+            name: Gemini 4 Argon
+            contextWindow: 1048576
+            maxTokens: 32768
+            input:
+              - text
+              - image
+          - id: gemini-4-argon-thinking-high
+            name: Gemini 4 Argon Thinking High
+            contextWindow: 1048576
+            maxTokens: 32768
+            input:
+              - text
+              - image
+
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek
+    model: deepseek-flash
