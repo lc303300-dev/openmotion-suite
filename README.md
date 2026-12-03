@@ -47,7 +47,7 @@ node ../bootstrap.mjs --harness "<DeepSeek Harness 安装目录>" --with-worker
 3. 初始化空白 `TASKS.md`（若不存在）；
 4. 将 `OpenMotionWork/skills/*`（`openmotion-to-ae`、`ai-vector-extract`，含最新版 `hf2ae`）同步到 `~/.dsh/skills/`；
 5. 自动安装 `tasks/_reference/tools/ai-extract/vendor/` 的 npm 依赖（`ai-file` / `illustrator-pgf`）；
-6. （加 `--with-worker` 时）初始化 `~/.dsh/profiles/om-worker/`（不含任何 API Key；使用 DSH 派单前将 DeepSeek Key 写入 `~/.dsh/profiles/om-worker/deepseek.key.txt`）。
+6. （加 `--with-worker` 时）初始化 `~/.dsh/profiles/om-worker/`（不含任何 API Key；若检测到本机已装 DSH 且尚未填写 Key，会自动弹起独立命令窗引导显式粘贴至 `~/.dsh/profiles/om-worker/deepseek.key.txt`，按回车可跳过改用全程 L1）。
 
 > 完成后重启 DSH，在新会话调用一次 `openmotion_get_project`，确认返回的 `dataDirectory` 等于本机 `OpenMotionWork/data`。
 

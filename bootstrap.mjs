@@ -23,13 +23,14 @@
 //   --with-worker     同时初始化 om-worker profile（供 DSH 派单使用，不含 API Key）
 //   --no-skills       跳过同步 OpenMotionWork/skills/ 到 ~/.dsh/skills/
 //   --no-vendor       跳过安装 ai-extract/vendor 的 npm 依赖
+//   --no-key-prompt   跳过检测到 DSH 时自动弹窗引导填写 om-worker Key
 //   --dry-run         只打印计划，不落盘
 //   --force           允许覆盖已有 install.json（会先备份）
 
 import { readFile, writeFile, readdir, stat, mkdtemp, rm, copyFile, mkdir, cp } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 
@@ -56,6 +57,7 @@ function parseArgs(argv) {
     withWorker: false,
     noSkills: false,
     noVendor: false,
+    noKeyPrompt: false,
     dryRun: false,
     force: false,
     node: null,
@@ -80,6 +82,7 @@ function parseArgs(argv) {
       case '--with-worker': opts.withWorker = true; break;
       case '--no-skills': opts.noSkills = true; break;
       case '--no-vendor': opts.noVendor = true; break;
+      case '--no-key-prompt': opts.noKeyPrompt = true; break;
       case '--dry-run': opts.dryRun = true; break;
       case '--force': opts.force = true; break;
       case '-h': case '--help': opts.help = true; break;
@@ -522,7 +525,28 @@ async function main() {
   console.log('\n=== 校验 ===');
   console.log(JSON.stringify(check, null, 2));
 
+  // 检测本机是否安装 DSH；若已安装且未配 om-worker Key，则在完成后弹窗引导用户显式粘贴
+  let keyHint = null;
+  const workspace = path.dirname(opts.home);
+  const keyHelper = path.join(workspace, 'tasks', '_reference', 'dsh-worker', 'setup-worker-key.mjs');
+  if (existsSync(keyHelper)) {
+    try {
+      const mod = await import(pathToFileURL(keyHelper).href);
+      const dshDir = mod.detectHarnessDir(opts.harness, workspace);
+      const kf = mod.keyFilePath('om-worker');
+      const hasKey = mod.hasValidKey(kf);
+      keyHint = { dshInstalled: Boolean(dshDir), dshDir, keyFile: kf, hasValidKey: hasKey };
+    } catch { /* ignore */ }
+  }
+  if (keyHint) {
+    console.log('\n=== DSH Key 状态 ===');
+    console.log(JSON.stringify(keyHint, null, 2));
+  }
+
   if (opts.dryRun) {
+    if (keyHint?.dshInstalled && !keyHint.hasValidKey && !opts.noKeyPrompt) {
+      console.log('(--dry-run：检测到 DSH 已安装但缺 om-worker Key，正式运行时将弹窗引导填写)');
+    }
     console.log('\n(--dry-run：以上均为计划，未写入任何文件)');
     return;
   }
@@ -531,6 +555,22 @@ async function main() {
     process.exitCode = 1;
     return;
   }
+
+  if (keyHint?.dshInstalled && !keyHint.hasValidKey && !opts.noKeyPrompt) {
+    try {
+      const mod = await import(pathToFileURL(keyHelper).href);
+      const pop = mod.launchKeyPopup({ harnessDir: keyHint.dshDir, profile: 'om-worker' });
+      if (pop.launched) {
+        console.log('\n[引导] 已检测到 DSH 安装且尚未配置 om-worker Key，已在桌面弹起命令窗：');
+        console.log('       请用户在新窗口中直接粘贴 DeepSeek API Key (sk-...) 回车保存（或直接回车跳过改用全程 L1）。');
+      } else {
+        console.log(`\n[引导] 检测到 DSH 已安装但未配 Key，请手动运行：node "${keyHelper}"`);
+      }
+    } catch (e) {
+      console.log(`\n[引导] 弹窗拉起失败（${e.message}），可手动运行：node "${keyHelper}"`);
+    }
+  }
+
   console.log('\n下一步：');
   console.log('  1) 重启 DSH（或新开会话），让 MCP 重新加载插件与本安装；');
   console.log('  2) 调用一次 openmotion_get_project，确认返回的 dataDirectory 等于上方 data-dir；');
