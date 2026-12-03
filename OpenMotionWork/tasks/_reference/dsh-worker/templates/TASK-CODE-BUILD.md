@@ -25,6 +25,7 @@
   - `<1.50–6.50s: ...>`
   - `<末尾定格窗 7.45–8.00s: 完全静止>`
 - **字体与防抖红线**：禁对文字层加 `will-change` / `backface-visibility` / `force3D: true` / `-webkit-font-smoothing: antialiased`；多场景严禁 `document.currentScript.parentElement`。
+- **模板动效参考（可选）**：若 L1 简报给出了参考模板 ID（`REF_TEMPLATE_IDS`），写码前先调 `openmotion_get_template` 读取其结构与 GSAP 写法作为动效/转场灵感（不改变 L1 已锁定规格）。
 
 ## 要做的事（源码整写，本地命令合进 1 条批处理）
 

@@ -150,7 +150,13 @@
 7. 声音默认保留参考片原声（抽 `.m4a` 导入并按新剪辑对时）。
 8. 导出后**技术校验通过 ≠ 视觉验收**，分开陈述。
 
-### B. 原创 → `openmotion-director`
+### B. 原创 → `openmotion-director`（鼓励先查模板库借鉴）
+
+接到原创或风格类需求时，**鼓励先查一次本地模板库**：调 `openmotion_list_templates` 检索本地 JSONL 索引中场景/风格最相近的 1–3 个模板，并用 `openmotion_get_template` 查看其结构与动效说明（无论 `hasHtmlProject` 为 `true` 还是 `false`）：
+
+- 若发现高度匹配的可编辑模板（`hasHtmlProject: true`），可先向用户列出候选 ID 与亮点，询问是直接基于该模板改，还是仅借鉴其动效；
+- 若确定走原创，鼓励从多个优秀模板中抽取**镜头节奏、文字入场、转场手法、配色与 GSAP 写法**融合成新工程（禁止生硬套壳或擅自用无关模板建工程）。
+
 ### C. 用模板 → `openmotion_list_templates` 取本地 JSONL 索引 → 搜 ID → `openmotion_get_template` → `hasHtmlProject` 决定复用或复刻；**仅用户明确选定才建工程**
 ### D. 改已有工程 → 读 revision/versionId → 改；**永远不要重开新工程**
 
