@@ -10,7 +10,7 @@
  *   node setup-worker-key.mjs --force       已有 Key 时也强制重新提示修改
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +35,48 @@ function parseArgs(argv) {
   return opts;
 }
 
+function asarHasEntry(asarPath, relPosix) {
+  try {
+    const st = statSync(asarPath);
+    if (st.isDirectory()) return existsSync(path.join(asarPath, ...relPosix.split('/')));
+    if (!st.isFile()) return false;
+    const fd = openSync(asarPath, 'r');
+    try {
+      const hdr = Buffer.alloc(16);
+      if (readSync(fd, hdr, 0, 16, 0) < 16) return false;
+      const jsonLen = hdr.readUInt32LE(12);
+      if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return false;
+      const buf = Buffer.alloc(jsonLen);
+      if (readSync(fd, buf, 0, jsonLen, 16) < jsonLen) return false;
+      let cur = JSON.parse(buf.toString('utf8'));
+      for (const seg of relPosix.split('/')) {
+        if (!cur || !cur.files || !cur.files[seg]) return false;
+        cur = cur.files[seg];
+      }
+      return true;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+export function probeHarnessDir(dir) {
+  if (!dir) return null;
+  const asar = path.join(dir, 'resources', 'app.asar');
+  const nextExe = path.join(dir, 'DSH NEXT.exe');
+  if (existsSync(nextExe) && asarHasEntry(asar, 'lib/desktop-cli.js')) {
+    return { kind: 'next', dir: path.resolve(dir), exe: nextExe, cli: path.join(asar, 'lib', 'desktop-cli.js') };
+  }
+  const legacyExe = path.join(dir, 'DeepSeek Harness.exe');
+  const legacyRel = 'dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js';
+  if (existsSync(legacyExe) && asarHasEntry(asar, legacyRel)) {
+    return { kind: 'legacy', dir: path.resolve(dir), exe: legacyExe, cli: path.join(asar, ...legacyRel.split('/')) };
+  }
+  return null;
+}
+
 export function detectHarnessDir(explicitDir, workspaceRoot = WORKSPACE_ROOT) {
   const candidates = [];
   if (explicitDir) candidates.push(path.resolve(explicitDir));
@@ -46,6 +88,12 @@ export function detectHarnessDir(explicitDir, workspaceRoot = WORKSPACE_ROOT) {
       if (cfg?.dir) candidates.push(cfg.dir);
     } catch { /* ignore */ }
   }
+  candidates.push('C:/Program Files/DSH NEXT');
+  if (process.env.LOCALAPPDATA) {
+    candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'DSH NEXT'));
+  }
+  candidates.push(path.resolve(workspaceRoot, '../../DSH NEXT'));
+  candidates.push(path.resolve(workspaceRoot, '../DSH NEXT'));
   candidates.push(path.resolve(workspaceRoot, '../../DeepSeek Harness'));
   candidates.push(path.resolve(workspaceRoot, '../DeepSeek Harness'));
   if (process.env.LOCALAPPDATA) {
@@ -54,15 +102,17 @@ export function detectHarnessDir(explicitDir, workspaceRoot = WORKSPACE_ROOT) {
   candidates.push('C:/Program Files/DeepSeek Harness');
 
   for (const dir of candidates) {
-    if (!dir) continue;
-    if (
-      existsSync(path.join(dir, 'DeepSeek Harness.exe')) &&
-      existsSync(path.join(dir, 'resources', 'app.asar'))
-    ) {
-      return path.resolve(dir);
-    }
+    const hit = probeHarnessDir(dir);
+    if (hit) return hit.dir;
   }
   return null;
+}
+
+export function workbuddyAuthStatus() {
+  const dshHome = process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
+  const cn = existsSync(path.join(dshHome, '.workbuddy-cn-auth.json'));
+  const ai = existsSync(path.join(dshHome, '.workbuddy-ai-auth.json'));
+  return { cn, ai, any: cn || ai };
 }
 
 export function keyFilePath(profile = 'om-worker') {
@@ -185,6 +235,7 @@ async function main() {
   const harnessDir = detectHarnessDir(opts.harness);
   const targetFile = keyFilePath(opts.profile);
   const keyExists = hasValidKey(targetFile);
+  const wb = workbuddyAuthStatus();
 
   if (opts.check) {
     console.log(JSON.stringify({
@@ -193,17 +244,24 @@ async function main() {
       profile: opts.profile,
       keyFile: targetFile,
       hasValidKey: keyExists,
+      workbuddySignedIn: wb.any,
+      workbuddy: wb,
     }, null, 2));
     return 0;
   }
 
   if (opts.popup) {
     if (!harnessDir) {
-      console.log(JSON.stringify({ launched: false, reason: '未检测到 DeepSeek Harness 安装目录，跳过弹窗引导' }, null, 2));
+      console.log(JSON.stringify({ launched: false, reason: '未检测到 DSH NEXT / DeepSeek Harness 安装目录，跳过弹窗引导' }, null, 2));
       return 0;
     }
-    if (keyExists && !opts.force) {
-      console.log(JSON.stringify({ launched: false, reason: '已存在有效 Key，无需弹窗', keyFile: targetFile }, null, 2));
+    if ((keyExists || wb.any) && !opts.force) {
+      console.log(JSON.stringify({
+        launched: false,
+        reason: keyExists ? '已存在有效 DeepSeek Key，无需弹窗' : '已检测到 WorkBuddy 登录态（可直接免 Key 复用），无需弹窗',
+        keyFile: targetFile,
+        workbuddy: wb,
+      }, null, 2));
       return 0;
     }
     const res = launchKeyPopup({ harnessDir, profile: opts.profile, force: opts.force });

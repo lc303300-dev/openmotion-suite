@@ -18,9 +18,12 @@
 import { spawn } from 'node:child_process';
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -116,8 +119,50 @@ function resolveWorkspaceRoot(arg) {
   return root;
 }
 
-/** 定位 DeepSeek Harness 安装目录（含 exe 与 resources/app.asar）。 */
-function resolveHarnessDir(arg, workspaceRoot = DEFAULT_WORKSPACE_ROOT) {
+function asarHasEntry(asarPath, relPosix) {
+  try {
+    const st = statSync(asarPath);
+    if (st.isDirectory()) return existsSync(path.join(asarPath, ...relPosix.split('/')));
+    if (!st.isFile()) return false;
+    const fd = openSync(asarPath, 'r');
+    try {
+      const hdr = Buffer.alloc(16);
+      if (readSync(fd, hdr, 0, 16, 0) < 16) return false;
+      const jsonLen = hdr.readUInt32LE(12);
+      if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return false;
+      const buf = Buffer.alloc(jsonLen);
+      if (readSync(fd, buf, 0, jsonLen, 16) < jsonLen) return false;
+      let cur = JSON.parse(buf.toString('utf8'));
+      for (const seg of relPosix.split('/')) {
+        if (!cur || !cur.files || !cur.files[seg]) return false;
+        cur = cur.files[seg];
+      }
+      return true;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function probeHarnessDir(dir) {
+  if (!dir) return null;
+  const asar = path.join(dir, 'resources', 'app.asar');
+  const nextExe = path.join(dir, 'DSH NEXT.exe');
+  if (existsSync(nextExe) && asarHasEntry(asar, 'lib/desktop-cli.js')) {
+    return { kind: 'next', dir: path.resolve(dir), exePath: nextExe, cliJs: path.join(asar, 'lib', 'desktop-cli.js') };
+  }
+  const legacyExe = path.join(dir, 'DeepSeek Harness.exe');
+  const legacyRel = 'dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js';
+  if (existsSync(legacyExe) && asarHasEntry(asar, legacyRel)) {
+    return { kind: 'legacy', dir: path.resolve(dir), exePath: legacyExe, cliJs: path.join(asar, ...legacyRel.split('/')) };
+  }
+  return null;
+}
+
+/** 定位 DSH NEXT / DeepSeek Harness 安装目录及 CLI 入口。 */
+function resolveHarness(arg, workspaceRoot = DEFAULT_WORKSPACE_ROOT) {
   const candidates = [];
   if (arg) candidates.push(path.resolve(arg));
   if (process.env.DSH_HARNESS_DIR) candidates.push(process.env.DSH_HARNESS_DIR);
@@ -128,11 +173,16 @@ function resolveHarnessDir(arg, workspaceRoot = DEFAULT_WORKSPACE_ROOT) {
       if (cfg && cfg.dir) candidates.push(cfg.dir);
     } catch { /* ignore */ }
   }
-  // 工作区旁的常规布局：<...>/openmotion-suite/OpenMotionWork → <...>/DeepSeek Harness
+  candidates.push('C:/Program Files/DSH NEXT');
+  if (process.env.LOCALAPPDATA) {
+    candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'DSH NEXT'));
+  }
+  candidates.push(path.resolve(workspaceRoot, '../../DSH NEXT'));
+  candidates.push(path.resolve(workspaceRoot, '../DSH NEXT'));
+  // 兼容旧版 DeepSeek Harness 目录布局
   candidates.push(path.resolve(workspaceRoot, '../../DeepSeek Harness'));
   candidates.push(path.resolve(workspaceRoot, '../DeepSeek Harness'));
   if (process.env.DSH_INSTALL_DIR) {
-    // .../resources/app.asar/dsh/node_modules/@deepseek-ai/dsh → 上溯到安装目录
     const installDir = process.env.DSH_INSTALL_DIR;
     const marker = `${path.sep}resources${path.sep}`;
     const at = installDir.indexOf(marker);
@@ -143,17 +193,13 @@ function resolveHarnessDir(arg, workspaceRoot = DEFAULT_WORKSPACE_ROOT) {
   }
   candidates.push('C:/Program Files/DeepSeek Harness');
 
-  const exe = 'DeepSeek Harness.exe';
   for (const dir of candidates) {
-    if (!dir) continue;
-    const ok =
-      existsSync(path.join(dir, exe)) &&
-      existsSync(path.join(dir, 'resources', 'app.asar'));
-    if (ok) return path.resolve(dir);
+    const hit = probeHarnessDir(dir);
+    if (hit) return hit;
   }
   throw new Error(
     [
-      '找不到 DeepSeek Harness 安装目录。请用 --dsh-dir 指定，或设置 DSH_HARNESS_DIR。',
+      '找不到 DSH NEXT / DeepSeek Harness 安装目录。请用 --dsh-dir 指定，或设置 DSH_HARNESS_DIR。',
       `已尝试: ${candidates.filter(Boolean).join(' | ')}`,
     ].join('\n'),
   );
@@ -488,40 +534,12 @@ async function main() {
   if (!['read-only', 'workspace-write', 'danger-full-access'].includes(permission)) {
     throw new Error(`--permission 只接受 read-only / workspace-write / danger-full-access：${permission}`);
   }
-  const modelSpec = args.model || DEFAULT_MODEL;
-
   const credPath = path.resolve(
     args.credentials || path.join(os.homedir(), '.dsh', '.credentials.yaml'),
   );
   const refs = readCredentialRefs(credPath);
   const deepseekKeyFile = path.join(os.homedir(), '.dsh', 'profiles', profile, 'deepseek.key.txt');
   const fileDeepseekKey = readPlainKeyFile(deepseekKeyFile);
-
-  const harnessDir = resolveHarnessDir(args['dsh-dir'], workspaceRoot);
-  const exePath = path.join(harnessDir, 'DeepSeek Harness.exe');
-  const cliJs = path.join(
-    harnessDir,
-    'resources',
-    'app.asar',
-    'dsh',
-    'node_modules',
-    '@deepseek-ai',
-    'dsh-desktop-host',
-    'lib',
-    'cli.js',
-  );
-
-  // 注意：--patch 是 launcher 级选项，必须排在应用参数（--json 等）之前，
-  // 否则会被 headless 应用当作未知选项拒绝（实测 unknown option '--patch'）。
-  let patchPath = null;
-  const cliArgs = ['--expose-internals', cliJs, '--profile', profile];
-  if (modelSpec !== DEFAULT_MODEL) {
-    patchPath = writeModelPatch(modelSpec);
-    cliArgs.push('--patch', patchPath);
-  }
-  cliArgs.push('--json', '--approval-policy', 'never', '--permission-mode', permission);
-  if (args.session) cliArgs.push('--session-id', args.session);
-  cliArgs.push('-');
 
   const env = {
     ...process.env,
@@ -535,9 +553,41 @@ async function main() {
   if (fileDeepseekKey) {
     env.DEEPSEEK_API_KEY = fileDeepseekKey;
   }
-  if (modelSpec.startsWith('deepseek:') && !fileDeepseekKey && !process.env.DEEPSEEK_API_KEY) {
+
+  // 未显式传 --model 时智能选路：DeepSeek Key 优先 -> WorkBuddy 国内/国际已登录态 -> Comfly
+  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+  let modelSpec = args.model || '';
+  if (!modelSpec) {
+    if (env.DEEPSEEK_API_KEY) {
+      modelSpec = DEFAULT_MODEL;
+    } else if (existsSync(path.join(dshHome, '.workbuddy-cn-auth.json'))) {
+      modelSpec = 'workbuddy-cn:deepseek-v4.1-flash';
+    } else if (existsSync(path.join(dshHome, '.workbuddy-ai-auth.json'))) {
+      modelSpec = 'workbuddy-ai:deepseek-v4.1-flash';
+    } else if (env.COMFLY_API_KEY) {
+      modelSpec = 'comfly:gemini-4-argon';
+    } else {
+      modelSpec = DEFAULT_MODEL;
+    }
+  }
+
+  const { exePath, cliJs } = resolveHarness(args['dsh-dir'], workspaceRoot);
+
+  // 注意：--patch 是 launcher 级选项，必须排在应用参数（--json 等）之前，
+  // 否则会被 headless 应用当作未知选项拒绝（实测 unknown option '--patch'）。
+  let patchPath = null;
+  const cliArgs = ['--expose-internals', cliJs, '--profile', profile];
+  if (modelSpec !== DEFAULT_MODEL) {
+    patchPath = writeModelPatch(modelSpec);
+    cliArgs.push('--patch', patchPath);
+  }
+  cliArgs.push('--json', '--approval-policy', 'never', '--permission-mode', permission);
+  if (args.session) cliArgs.push('--session-id', args.session);
+  cliArgs.push('-');
+
+  if (modelSpec.startsWith('deepseek:') && !env.DEEPSEEK_API_KEY) {
     throw new Error(
-      `尚未填写有效的 DeepSeek API Key。请把以 sk- 开头的 Key 粘贴到：${deepseekKeyFile}`,
+      `尚未填写有效的 DeepSeek API Key。请把以 sk- 开头的 Key 粘贴到：${deepseekKeyFile}，或改用 --model workbuddy-cn:deepseek-v4.1-flash / comfly:gemini-4-argon`,
     );
   }
 

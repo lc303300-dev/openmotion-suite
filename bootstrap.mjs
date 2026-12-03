@@ -28,7 +28,7 @@
 //   --force           允许覆盖已有 install.json（会先备份）
 
 import { readFile, writeFile, readdir, stat, mkdtemp, rm, copyFile, mkdir, cp } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
@@ -125,14 +125,54 @@ async function writeJsonIfChanged(file, data, { dryRun }) {
   return { file, changed: true };
 }
 
+function asarHasEntry(asarPath, relPosix) {
+  try {
+    const st = statSync(asarPath);
+    if (st.isDirectory()) return existsSync(path.join(asarPath, ...relPosix.split('/')));
+    if (!st.isFile()) return false;
+    const fd = openSync(asarPath, 'r');
+    try {
+      const hdr = Buffer.alloc(16);
+      if (readSync(fd, hdr, 0, 16, 0) < 16) return false;
+      const jsonLen = hdr.readUInt32LE(12);
+      if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return false;
+      const buf = Buffer.alloc(jsonLen);
+      if (readSync(fd, buf, 0, jsonLen, 16) < jsonLen) return false;
+      let cur = JSON.parse(buf.toString('utf8'));
+      for (const seg of relPosix.split('/')) {
+        if (!cur || !cur.files || !cur.files[seg]) return false;
+        cur = cur.files[seg];
+      }
+      return true;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function probeHarnessDir(harnessDir) {
+  const asar = path.join(harnessDir, 'resources', 'app.asar');
+  const nextExe = path.join(harnessDir, 'DSH NEXT.exe');
+  if (existsSync(nextExe) && asarHasEntry(asar, 'lib/desktop-cli.js')) {
+    return { kind: 'next', dir: harnessDir, exe: nextExe, cli: path.join(asar, 'lib', 'desktop-cli.js') };
+  }
+  const legacyExe = path.join(harnessDir, 'DeepSeek Harness.exe');
+  const legacyRel = 'dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js';
+  if (existsSync(legacyExe) && asarHasEntry(asar, legacyRel)) {
+    return { kind: 'legacy', dir: harnessDir, exe: legacyExe, cli: path.join(asar, ...legacyRel.split('/')) };
+  }
+  return null;
+}
+
 async function writeHarnessConfig(launcherFile, harnessDir, opts) {
   const configFile = path.join(path.dirname(launcherFile), 'dsh-harness.json');
-  const exe = path.join(harnessDir, 'DeepSeek Harness.exe');
-  const cli = path.join(harnessDir, 'resources', 'app.asar', 'dsh', 'node_modules',
-    '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js');
-  if (!existsSync(exe)) throw new Error(`--harness 下找不到 DeepSeek Harness.exe：${exe}`);
-  if (!existsSync(cli)) throw new Error(`--harness 下找不到 dsh-desktop-host 的 cli.js：${cli}`);
-  return writeJsonIfChanged(configFile, { dir: harnessDir, exe, cli }, opts);
+  const hit = probeHarnessDir(harnessDir);
+  if (!hit) {
+    throw new Error(`--harness 下找不到有效的 DSH NEXT.exe 或 DeepSeek Harness.exe 及其 CLI：${harnessDir}`);
+  }
+  return writeJsonIfChanged(configFile, hit, opts);
 }
 
 async function pickAppRoot(home) {
@@ -215,7 +255,7 @@ async function syncCompanionAssets(opts) {
     }
   }
 
-  // 4. 可选：初始化 om-worker profile（供 dispatch.mjs 派单用）
+  // 4. 可选：初始化 om-worker profile（供 dispatch.mjs 派单用，含 dsh-workbuddy）
   if (opts.withWorker) {
     const bundle = await pickBundle(opts.home);
     if (bundle) {
@@ -224,25 +264,52 @@ async function syncCompanionAssets(opts) {
       const workerPatchDst = path.join(workerDir, 'cordis.patch.yml');
       const workerPatchSrc = path.join(workspace, 'tasks', '_reference', 'dsh-worker', 'profile-template', 'cordis.patch.yml');
       const bundleTarget = posix(path.join(opts.home, 'hosts', bundle));
+      const existingPkg = existsSync(workerPkgFile) ? await readJson(workerPkgFile).catch(() => ({})) : {};
+      const existingDeps = existingPkg.dependencies ?? {};
+      const existingBundles = existingPkg?.dsh?.profile?.bundles ?? ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless'];
+      const mergedDeps = {
+        ...existingDeps,
+        'dsh-plugin-openmotion-local': `link:${bundleTarget}`,
+        'dsh-workbuddy': existingDeps['dsh-workbuddy'] || 'github:Faide-cyber/dsh-workbuddy#v1.0.26',
+      };
+      const mergedBundles = Array.from(new Set([
+        ...existingBundles,
+        'dsh-plugin-openmotion-local',
+        'dsh-workbuddy',
+      ]));
       const pkgData = {
         name: 'dsh-profile-om-worker',
         private: true,
-        dependencies: {
-          'dsh-plugin-openmotion-local': `link:${bundleTarget}`,
-        },
+        dependencies: mergedDeps,
         dsh: {
           profile: {
-            bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'dsh-plugin-openmotion-local'],
+            bundles: mergedBundles,
           },
         },
       };
       notes.push(await writeJsonIfChanged(workerPkgFile, pkgData, opts));
-      if (!existsSync(workerPatchDst) && existsSync(workerPatchSrc)) {
-        if (!opts.dryRun) {
-          await mkdir(workerDir, { recursive: true });
-          await copyFile(workerPatchSrc, workerPatchDst);
+
+      const wbModDir = path.join(workerDir, 'node_modules', 'dsh-workbuddy');
+      const launcherFile = path.join(workspace, 'dsh-cli-launcher.mjs');
+      if (!existsSync(wbModDir) && existsSync(launcherFile) && !opts.dryRun) {
+        try {
+          run('node', [launcherFile, 'plugin', '--profile', 'om-worker', 'add', mergedDeps['dsh-workbuddy']], { cwd: workspace });
+          notes.push({ step: 'install-om-worker-workbuddy', ok: true });
+        } catch (err) {
+          notes.push({ step: 'install-om-worker-workbuddy', ok: false, error: err.message });
         }
-        notes.push({ step: 'init-om-worker-patch', file: workerPatchDst, changed: true });
+      }
+
+      if (existsSync(workerPatchSrc)) {
+        const srcTxt = await readFile(workerPatchSrc, 'utf8');
+        const dstTxt = existsSync(workerPatchDst) ? await readFile(workerPatchDst, 'utf8') : null;
+        if (!dstTxt) {
+          if (!opts.dryRun) {
+            await mkdir(workerDir, { recursive: true });
+            await writeFile(workerPatchDst, srcTxt, 'utf8');
+          }
+          notes.push({ step: 'init-om-worker-patch', file: workerPatchDst, changed: true });
+        }
       }
     }
   }
@@ -535,7 +602,8 @@ async function main() {
       const dshDir = mod.detectHarnessDir(opts.harness, workspace);
       const kf = mod.keyFilePath('om-worker');
       const hasKey = mod.hasValidKey(kf);
-      keyHint = { dshInstalled: Boolean(dshDir), dshDir, keyFile: kf, hasValidKey: hasKey };
+      const wb = mod.workbuddyAuthStatus ? mod.workbuddyAuthStatus() : { any: false };
+      keyHint = { dshInstalled: Boolean(dshDir), dshDir, keyFile: kf, hasValidKey: hasKey, workbuddySignedIn: wb.any };
     } catch { /* ignore */ }
   }
   if (keyHint) {
@@ -544,8 +612,8 @@ async function main() {
   }
 
   if (opts.dryRun) {
-    if (keyHint?.dshInstalled && !keyHint.hasValidKey && !opts.noKeyPrompt) {
-      console.log('(--dry-run：检测到 DSH 已安装但缺 om-worker Key，正式运行时将弹窗引导填写)');
+    if (keyHint?.dshInstalled && !keyHint.hasValidKey && !keyHint.workbuddySignedIn && !opts.noKeyPrompt) {
+      console.log('(--dry-run：检测到 DSH 已安装且尚未配置 om-worker Key 或 WorkBuddy 登录态，正式运行时将弹窗引导填写)');
     }
     console.log('\n(--dry-run：以上均为计划，未写入任何文件)');
     return;
@@ -556,7 +624,7 @@ async function main() {
     return;
   }
 
-  if (keyHint?.dshInstalled && !keyHint.hasValidKey && !opts.noKeyPrompt) {
+  if (keyHint?.dshInstalled && !keyHint.hasValidKey && !keyHint.workbuddySignedIn && !opts.noKeyPrompt) {
     try {
       const mod = await import(pathToFileURL(keyHelper).href);
       const pop = mod.launchKeyPopup({ harnessDir: keyHint.dshDir, profile: 'om-worker' });
