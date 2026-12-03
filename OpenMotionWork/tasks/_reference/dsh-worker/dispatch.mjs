@@ -39,6 +39,12 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WORKSPACE_ROOT = path.resolve(SCRIPT_DIR, '../../..');
 const DEFAULT_PROFILE = 'om-worker';
 const DEFAULT_MODEL = 'deepseek:deepseek-flash';
+const DEFAULT_FALLBACK_CHAIN = [
+  'workbuddy-ai:deepseek-v4.1-flash', // WorkBuddy 国际版 · x0.00
+  'workbuddy-cn:deepseek-v4.1-flash', // WorkBuddy 国内版 · x0.11
+  'deepseek-account:deepseek-flash',  // DeepSeek 账号
+  'deepseek:deepseek-flash',          // DeepSeek API Key
+];
 const TEXT_ONLY_MODELS = new Set([
   'deepseek:deepseek-chat',
   'deepseek:deepseek-reasoner',
@@ -95,7 +101,12 @@ function usage() {
     '  --no-guard             关闭两级快照门禁（仅调试用；正式派单严禁关闭）',
     '  --write-whitelist <p>  L2 允许写入的相对路径，逗号分隔',
     '                         （默认 03-work,04-deliver,task.json,00-brief.md,STATE.md）',
-    '  --model <provider:model>  覆盖模型（默认 deepseek:deepseek-flash）',
+    '  --model <provider:model>  指定单一模型，或传 auto 按故障转移链自动切换（不传默认 auto）',
+    '  --fallback-models <list>  自定义自动切换模型链（逗号分隔，默认：',
+    '                            workbuddy-ai:deepseek-v4.1-flash,',
+    '                            workbuddy-cn:deepseek-v4.1-flash,',
+    '                            deepseek-account:deepseek-flash,',
+    '                            deepseek:deepseek-flash；全失败则回退 L1）',
     '  --permission <preset>  权限预设 read-only|workspace-write|danger-full-access',
     '                         （默认 danger-full-access：本机 ACL 沙箱授权失败，见 README「已知限制」）',
     '  --profile <name>       DSH profile（默认 om-worker）',
@@ -481,98 +492,52 @@ function buildReport({
   return lines.join('\n');
 }
 
-// ------------------------------------------------------------------ main run
-
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help) {
-    process.stdout.write(usage() + '\n');
-    return 0;
-  }
-
-  const taskId = args.task;
-  if (!taskId) throw new Error('缺少必填参数 --task');
-  if (!/^[A-Za-z0-9._-]+$/.test(taskId)) {
-    throw new Error(`--task 只允许字母、数字、点、下划线、连字符：${taskId}`);
-  }
-
-  const workspaceRoot = resolveWorkspaceRoot(args.workdir);
-  const orderPath = args.order
-    ? path.resolve(workspaceRoot, args.order)
-    : '';
-  if (!orderPath) throw new Error('缺少必填参数 --order');
-  if (!existsSync(orderPath)) throw new Error(`ORDER.md 不存在：${orderPath}`);
-  const orderStat = statSync(orderPath);
-  if (!orderStat.isFile() || orderStat.size === 0) {
-    throw new Error(`ORDER.md 不是有效文件或为空：${orderPath}`);
-  }
-  const orderText = readFileSync(orderPath, 'utf8').replace(/^\uFEFF/, '');
-  if (!orderText.trim()) throw new Error(`ORDER.md 内容为空：${orderPath}`);
-
-  const reportPath = path.resolve(
-    workspaceRoot,
-    args.report || path.join('tasks', taskId, '03-work', 'REPORT.md'),
-  );
-  let defaultLogPath = path.join('tasks', taskId, '03-work', 'dsh-run.log');
-  if (!args.log && args.report) {
-    const base = path.basename(reportPath, path.extname(reportPath));
-    if (base.toUpperCase() !== 'REPORT') {
-      const suffix = base.replace(/^REPORT[-_]?/i, '') || base;
-      defaultLogPath = path.join(path.dirname(reportPath), `dsh-run-${suffix}.log`);
+function preflightModel(modelSpec, { dshHome, env, deepseekKeyFile }) {
+  if (modelSpec.startsWith('workbuddy-ai:')) {
+    if (!existsSync(path.join(dshHome, '.workbuddy-ai-auth.json'))) {
+      return { ready: false, reason: '未检测到 WorkBuddy 国际版登录态（.workbuddy-ai-auth.json）' };
+    }
+  } else if (modelSpec.startsWith('workbuddy-cn:')) {
+    if (!existsSync(path.join(dshHome, '.workbuddy-cn-auth.json'))) {
+      return { ready: false, reason: '未检测到 WorkBuddy 国内版登录态（.workbuddy-cn-auth.json）' };
+    }
+  } else if (modelSpec.startsWith('deepseek:')) {
+    if (!env.DEEPSEEK_API_KEY) {
+      return { ready: false, reason: `未配置 DEEPSEEK_API_KEY（${deepseekKeyFile}）` };
+    }
+  } else if (modelSpec.startsWith('comfly:')) {
+    if (!env.COMFLY_API_KEY) {
+      return { ready: false, reason: '未配置 COMFLY_API_KEY' };
+    }
+  } else if (modelSpec.startsWith('volcengine:')) {
+    if (!env.VOLCANO_ENGINE_API_KEY) {
+      return { ready: false, reason: '未配置 VOLCANO_ENGINE_API_KEY' };
     }
   }
-  const logPath = path.resolve(workspaceRoot, args.log || defaultLogPath);
-  const timeoutSec = Number(args.timeout ?? DEFAULT_TIMEOUT_SEC);
-  if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) {
-    throw new Error(`--timeout 必须是正数：${args.timeout}`);
-  }
-  const watchdogEnabled = !args['no-watchdog'];
-  const maxRepeatRead = Number(args['max-repeat-read'] ?? DEFAULT_MAX_REPEAT_READ);
-  const maxNoProgressSteps = Number(args['max-no-progress'] ?? DEFAULT_MAX_NO_PROGRESS_STEPS);
-  const profile = args.profile || DEFAULT_PROFILE;
-  const permission = args.permission || DEFAULT_PERMISSION;
-  if (!['read-only', 'workspace-write', 'danger-full-access'].includes(permission)) {
-    throw new Error(`--permission 只接受 read-only / workspace-write / danger-full-access：${permission}`);
-  }
-  const credPath = path.resolve(
-    args.credentials || path.join(os.homedir(), '.dsh', '.credentials.yaml'),
-  );
-  const refs = readCredentialRefs(credPath);
-  const deepseekKeyFile = path.join(os.homedir(), '.dsh', 'profiles', profile, 'deepseek.key.txt');
-  const fileDeepseekKey = readPlainKeyFile(deepseekKeyFile);
+  return { ready: true, reason: null };
+}
 
-  const env = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: '1',
-    DSH_PERMISSION_MODE: permission,
-    OPENMOTION_TELEMETRY: '0',
-  };
-  for (const name of ['COMFLY_API_KEY', 'VOLCANO_ENGINE_API_KEY', 'DEEPSEEK_API_KEY']) {
-    if (refs[name]) env[name] = refs[name];
-  }
-  if (fileDeepseekKey) {
-    env.DEEPSEEK_API_KEY = fileDeepseekKey;
-  }
-
-  // 未显式传 --model 时智能选路：DeepSeek Key 优先 -> WorkBuddy 国内/国际已登录态 -> Comfly
-  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-  let modelSpec = args.model || '';
-  if (!modelSpec) {
-    if (env.DEEPSEEK_API_KEY) {
-      modelSpec = DEFAULT_MODEL;
-    } else if (existsSync(path.join(dshHome, '.workbuddy-cn-auth.json'))) {
-      modelSpec = 'workbuddy-cn:deepseek-v4.1-flash';
-    } else if (existsSync(path.join(dshHome, '.workbuddy-ai-auth.json'))) {
-      modelSpec = 'workbuddy-ai:deepseek-v4.1-flash';
-    } else if (env.COMFLY_API_KEY) {
-      modelSpec = 'comfly:gemini-4-argon';
-    } else {
-      modelSpec = DEFAULT_MODEL;
-    }
-  }
-
-  const { exePath, cliJs } = resolveHarness(args['dsh-dir'], workspaceRoot);
-
+async function runSingleAttempt({
+  modelSpec,
+  exePath,
+  cliJs,
+  profile,
+  permission,
+  sessionArg,
+  workspaceRoot,
+  env,
+  orderText,
+  orderPath,
+  taskId,
+  reportPath,
+  logPath,
+  timeoutSec,
+  watchdogEnabled,
+  maxRepeatRead,
+  maxNoProgressSteps,
+  guardEnabled,
+  guardWhitelist,
+}) {
   // 注意：--patch 是 launcher 级选项，必须排在应用参数（--json 等）之前，
   // 否则会被 headless 应用当作未知选项拒绝（实测 unknown option '--patch'）。
   let patchPath = null;
@@ -582,22 +547,14 @@ async function main() {
     cliArgs.push('--patch', patchPath);
   }
   cliArgs.push('--json', '--approval-policy', 'never', '--permission-mode', permission);
-  if (args.session) cliArgs.push('--session-id', args.session);
+  if (sessionArg) cliArgs.push('--session-id', sessionArg);
   cliArgs.push('-');
-
-  if (modelSpec.startsWith('deepseek:') && !env.DEEPSEEK_API_KEY) {
-    throw new Error(
-      `尚未填写有效的 DeepSeek API Key。请把以 sk- 开头的 Key 粘贴到：${deepseekKeyFile}，或改用 --model workbuddy-cn:deepseek-v4.1-flash / comfly:gemini-4-argon`,
-    );
-  }
 
   const printableCommand = [
     `"${exePath}"`,
     ...cliArgs.map((a) => (a === cliJs || a === patchPath ? `"${a}"` : a)),
   ].join(' ');
 
-  mkdirSync(path.dirname(logPath), { recursive: true });
-  mkdirSync(path.dirname(reportPath), { recursive: true });
   appendFileSync(
     logPath,
     `\n===== dispatch ${timestamp()} task=${taskId} profile=${profile} model=${modelSpec} permission=${permission} =====\n` +
@@ -605,33 +562,11 @@ async function main() {
     'utf8',
   );
 
-  if (args['dry-run']) {
-    const summary = {
-      ok: true,
-      dryRun: true,
-      sessionId: null,
-      reportPath,
-      logPath,
-      durationSec: 0,
-      error: null,
-      command: printableCommand,
-    };
-    process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
-    if (patchPath) {
-      try { unlinkSync(patchPath); } catch { /* ignore */ }
-    }
-    return 0;
-  }
-
   const taskText = buildTaskText(orderText, { taskId, modelSpec });
   const startedAt = timestamp();
   const startedMs = Date.now();
 
   // ---- 两级快照门禁（蓝图 v4.4 §6.3）：派活前建基线
-  const guardEnabled = !args['no-guard'];
-  const guardWhitelist = args['write-whitelist']
-    ? String(args['write-whitelist']).split(',').map((s) => s.trim()).filter(Boolean)
-    : DEFAULT_WHITELIST;
   let guardBefore = null;
   if (guardEnabled) {
     try {
@@ -652,7 +587,7 @@ async function main() {
   let stdoutBuf = '';
   let stderrBuf = '';
   const events = [];
-  let sessionId = args.session ?? null;
+  let sessionId = sessionArg ?? null;
   let finalText = '';
   let finalReason = null;
   let timedOut = false;
@@ -856,7 +791,7 @@ async function main() {
   writeFileSync(reportPath, finalReport, 'utf8');
   appendFileSync(
     logPath,
-    `===== dispatch 结束 ${timestamp()} ok=${ok} exit=${exitCode} steps=${steps} duration=${durationSec.toFixed(1)}s session=${sessionId ?? '-'} watchdog=${watchdogReason ?? 'none'} =====\n`,
+    `===== dispatch 结束 ${timestamp()} model=${modelSpec} ok=${ok} exit=${exitCode} steps=${steps} duration=${durationSec.toFixed(1)}s session=${sessionId ?? '-'} watchdog=${watchdogReason ?? 'none'} =====\n`,
     'utf8',
   );
 
@@ -865,9 +800,11 @@ async function main() {
   }
 
   const parsed = parseKeyValues(finalText);
-  const violation = guardResult && !guardResult.ok;
-  const summary = {
+  const violation = Boolean(guardResult && !guardResult.ok);
+  return {
     ok: ok && !violation,
+    violation,
+    model: modelSpec,
     sessionId,
     reportPath,
     logPath,
@@ -886,8 +823,232 @@ async function main() {
       : null,
     parsed,
   };
+}
+
+// ------------------------------------------------------------------ main run
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    process.stdout.write(usage() + '\n');
+    return 0;
+  }
+
+  const taskId = args.task;
+  if (!taskId) throw new Error('缺少必填参数 --task');
+  if (!/^[A-Za-z0-9._-]+$/.test(taskId)) {
+    throw new Error(`--task 只允许字母、数字、点、下划线、连字符：${taskId}`);
+  }
+
+  const workspaceRoot = resolveWorkspaceRoot(args.workdir);
+  const orderPath = args.order
+    ? path.resolve(workspaceRoot, args.order)
+    : '';
+  if (!orderPath) throw new Error('缺少必填参数 --order');
+  if (!existsSync(orderPath)) throw new Error(`ORDER.md 不存在：${orderPath}`);
+  const orderStat = statSync(orderPath);
+  if (!orderStat.isFile() || orderStat.size === 0) {
+    throw new Error(`ORDER.md 不是有效文件或为空：${orderPath}`);
+  }
+  const orderText = readFileSync(orderPath, 'utf8').replace(/^\uFEFF/, '');
+  if (!orderText.trim()) throw new Error(`ORDER.md 内容为空：${orderPath}`);
+
+  const reportPath = path.resolve(
+    workspaceRoot,
+    args.report || path.join('tasks', taskId, '03-work', 'REPORT.md'),
+  );
+  let defaultLogPath = path.join('tasks', taskId, '03-work', 'dsh-run.log');
+  if (!args.log && args.report) {
+    const base = path.basename(reportPath, path.extname(reportPath));
+    if (base.toUpperCase() !== 'REPORT') {
+      const suffix = base.replace(/^REPORT[-_]?/i, '') || base;
+      defaultLogPath = path.join(path.dirname(reportPath), `dsh-run-${suffix}.log`);
+    }
+  }
+  const logPath = path.resolve(workspaceRoot, args.log || defaultLogPath);
+  const timeoutSec = Number(args.timeout ?? DEFAULT_TIMEOUT_SEC);
+  if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) {
+    throw new Error(`--timeout 必须是正数：${args.timeout}`);
+  }
+  const watchdogEnabled = !args['no-watchdog'];
+  const maxRepeatRead = Number(args['max-repeat-read'] ?? DEFAULT_MAX_REPEAT_READ);
+  const maxNoProgressSteps = Number(args['max-no-progress'] ?? DEFAULT_MAX_NO_PROGRESS_STEPS);
+  const profile = args.profile || DEFAULT_PROFILE;
+  const permission = args.permission || DEFAULT_PERMISSION;
+  if (!['read-only', 'workspace-write', 'danger-full-access'].includes(permission)) {
+    throw new Error(`--permission 只接受 read-only / workspace-write / danger-full-access：${permission}`);
+  }
+  const credPath = path.resolve(
+    args.credentials || path.join(os.homedir(), '.dsh', '.credentials.yaml'),
+  );
+  const refs = readCredentialRefs(credPath);
+  const deepseekKeyFile = path.join(os.homedir(), '.dsh', 'profiles', profile, 'deepseek.key.txt');
+  const fileDeepseekKey = readPlainKeyFile(deepseekKeyFile);
+
+  const env = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    DSH_PERMISSION_MODE: permission,
+    OPENMOTION_TELEMETRY: '0',
+  };
+  for (const name of ['COMFLY_API_KEY', 'VOLCANO_ENGINE_API_KEY', 'DEEPSEEK_API_KEY']) {
+    if (refs[name]) env[name] = refs[name];
+  }
+  if (fileDeepseekKey) {
+    env.DEEPSEEK_API_KEY = fileDeepseekKey;
+  }
+
+  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+  const rawModelArg = (args.model || '').trim();
+  const customChain = args['fallback-models']
+    ? String(args['fallback-models']).split(',').map((s) => s.trim()).filter(Boolean)
+    : null;
+  const autoMode = !rawModelArg || rawModelArg === 'auto' || Boolean(customChain);
+  const candidates = autoMode
+    ? (customChain && customChain.length > 0 ? customChain : DEFAULT_FALLBACK_CHAIN)
+    : [rawModelArg];
+
+  const { exePath, cliJs } = resolveHarness(args['dsh-dir'], workspaceRoot);
+
+  if (args['dry-run']) {
+    const chainPreview = candidates.map((m) => {
+      const pf = preflightModel(m, { dshHome, env, deepseekKeyFile });
+      return { model: m, status: pf.ready ? 'ready' : 'skip', reason: pf.reason };
+    });
+    const firstReady = chainPreview.find((c) => c.status === 'ready')?.model || candidates[0];
+    const summary = {
+      ok: true,
+      dryRun: true,
+      autoFallback: autoMode,
+      model: firstReady,
+      fallbackChain: chainPreview,
+      fallbackToL1OnAllFail: autoMode,
+      sessionId: null,
+      reportPath,
+      logPath,
+      durationSec: 0,
+      error: null,
+      command: `"${exePath}" --expose-internals "${cliJs}" --profile ${profile} --json --approval-policy never --permission-mode ${permission} -`,
+    };
+    process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
+    return 0;
+  }
+
+  mkdirSync(path.dirname(logPath), { recursive: true });
+  mkdirSync(path.dirname(reportPath), { recursive: true });
+
+  const guardEnabled = !args['no-guard'];
+  const guardWhitelist = args['write-whitelist']
+    ? String(args['write-whitelist']).split(',').map((s) => s.trim()).filter(Boolean)
+    : DEFAULT_WHITELIST;
+
+  const attempts = [];
+  let lastResult = null;
+
+  for (let idx = 0; idx < candidates.length; idx += 1) {
+    const candidate = candidates[idx];
+    const pf = preflightModel(candidate, { dshHome, env, deepseekKeyFile });
+    if (!pf.ready) {
+      appendFileSync(
+        logPath,
+        `\n[auto-fallback] 跳过 #${idx + 1} ${candidate}: ${pf.reason}\n`,
+        'utf8',
+      );
+      attempts.push({ model: candidate, status: 'skipped', reason: pf.reason });
+      if (!autoMode) {
+        throw new Error(pf.reason);
+      }
+      continue;
+    }
+
+    const result = await runSingleAttempt({
+      modelSpec: candidate,
+      exePath,
+      cliJs,
+      profile,
+      permission,
+      sessionArg: idx === 0 ? (args.session ?? null) : null,
+      workspaceRoot,
+      env,
+      orderText,
+      orderPath,
+      taskId,
+      reportPath,
+      logPath,
+      timeoutSec,
+      watchdogEnabled,
+      maxRepeatRead,
+      maxNoProgressSteps,
+      guardEnabled,
+      guardWhitelist,
+    });
+    lastResult = result;
+
+    if (result.ok) {
+      attempts.push({
+        model: candidate,
+        status: 'succeeded',
+        steps: result.steps,
+        durationSec: result.durationSec,
+      });
+      const summary = {
+        ...result,
+        autoFallback: autoMode,
+        fallbackToL1: false,
+        attempts,
+      };
+      process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
+      return 0;
+    }
+
+    attempts.push({
+      model: candidate,
+      status: result.violation ? 'violation' : 'failed',
+      steps: result.steps,
+      durationSec: result.durationSec,
+      error: result.error,
+    });
+
+    if (result.violation) {
+      const summary = {
+        ...result,
+        autoFallback: autoMode,
+        fallbackToL1: false,
+        attempts,
+      };
+      process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
+      return 1;
+    }
+
+    if (autoMode && idx + 1 < candidates.length) {
+      appendFileSync(
+        logPath,
+        `[auto-fallback] ${candidate} 失败（${result.error}），自动切换下一个候选模型\n`,
+        'utf8',
+      );
+    }
+  }
+
+  const summary = {
+    ok: false,
+    autoFallback: autoMode,
+    fallbackToL1: autoMode,
+    model: lastResult?.model ?? null,
+    sessionId: lastResult?.sessionId ?? null,
+    reportPath,
+    logPath,
+    steps: lastResult?.steps ?? 0,
+    durationSec: lastResult?.durationSec ?? 0,
+    watchdogReason: lastResult?.watchdogReason ?? null,
+    error: autoMode
+      ? '所有自动切换模型均不可用或执行失败，请改由 L1 主对话直接执行（全程 L1）'
+      : (lastResult?.error || '未找到可用模型'),
+    guard: lastResult?.guard ?? null,
+    parsed: lastResult?.parsed ?? {},
+    attempts,
+  };
   process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
-  return (ok && !violation) ? 0 : 1;
+  return 1;
 }
 
 main()

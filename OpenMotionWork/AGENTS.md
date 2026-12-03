@@ -441,7 +441,9 @@ OpenMotionWork\
 3. **多场景脚本**：HyperFrames 场景脚本严禁 `document.currentScript.parentElement`，一律 `document.querySelector`（引擎把 `<script>` 重挂到 BODY，前者会拿到 `document.body`，导致所有场景抢同一批节点）。
 4. **仅 `.ai` 源文件**：按需调用 `tasks\_reference\tools\ai-extract\extract_ai.py`；遇不可抹的艺术字，回报 L1 决定是否保留底图跳过 DOM。
 
-**派活命令**
+**派活命令（默认按故障转移链自动切换，全失败则 `fallbackToL1: true` 交回 L1 直跑）**
+
+- 默认切换顺序：`workbuddy-ai:deepseek-v4.1-flash`（WorkBuddy 国际版 · x0.00）→ `workbuddy-cn:deepseek-v4.1-flash`（WorkBuddy 国内版 · x0.11）→ `deepseek-account:deepseek-flash`（DeepSeek 账号）→ `deepseek:deepseek-flash`（DeepSeek API Key）→ 若全部不可用或失败且非门禁越界，返回 `"fallbackToL1": true`，由 L1 主对话直接接管执行（全程 L1）。
 
 ```powershell
 node tasks\_reference\dsh-worker\dispatch.mjs --task <taskId> --order tasks\<taskId>\03-work\TASK.md
